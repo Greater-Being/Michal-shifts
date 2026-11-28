@@ -91,6 +91,13 @@ h3{font-size:20px;font-weight:700;margin:20px 4px 4px}
 .field+.field{border-top:.5px solid var(--sep)}
 .field input{width:55%;min-width:0;min-height:44px;border:0;background:transparent;margin:0;padding:0;font-size:17px;direction:ltr;text-align:left;color:var(--blue);outline:none;-webkit-appearance:none;appearance:none}
 .field:focus-within{background:#F7F7FA}
+.field input.sw{-webkit-appearance:none;appearance:none;width:51px;min-width:51px;height:31px;min-height:31px;border-radius:16px;background:#E9E9EA;position:relative;transition:background .2s;cursor:pointer;margin:0}
+.field input.sw::after{content:'';position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.25);transition:transform .2s}
+.field input.sw:checked{background:var(--green)}
+.field input.sw:checked::after{transform:translateX(20px)}
+.pm{display:inline-block;background:rgba(255,149,0,.16);color:#9A5200;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;margin-inline-start:6px}
+.note.rate{color:#9A5200;font-weight:600}
+.note.rate:empty{display:none}
 
 .ask{padding:14px 16px;text-align:center;font-weight:600}
 .r2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -135,12 +142,15 @@ const calcH=(s,e)=>{const a=pt(s),b=pt(e);if(a===null||b===null)return 0;let d=b
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const DATE_RE=/^\d{4}-\d{2}-\d{2}$/;
 const dlabel=(s,o)=>pd(s).toLocaleDateString('he-IL',o);
+/* שישי, שבת ויום חג: מינימום 150% (לפי תאריך תחילת המשמרת) */
+const isPrem=(date,hol)=>!!hol||(DATE_RE.test(date||'')&&[5,6].includes(pd(date).getDay()));
+const mult=s=>isPrem(s.date,s.holiday)?1.5:1;
 const CHEV='<svg class="chev" width="8" height="14" viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 1 1 7l6 6"/></svg>';
 
 /* כל הטיפים נרשמים כמזומן; נתונים ישנים עם אשראי מאוחדים לשדה אחד */
 function normShift(s){
   if(!s||!DATE_RE.test(s.date)||pt(s.start)===null||pt(s.end)===null)return null;
-  return {id:String(s.id||uid()),date:s.date,start:s.start,end:s.end,cash:r2(num(s.cash)+num(s.credit))};
+  return {id:String(s.id||uid()),date:s.date,start:s.start,end:s.end,cash:r2(num(s.cash)+num(s.credit)),holiday:!!s.holiday};
 }
 
 let S={settings:{minWage:35,travel:0},shifts:[],last:{start:'18:00',end:'23:00'}};
@@ -167,20 +177,19 @@ function monthShifts(y,m){
 /* התלוש המובטח = מינימום לשעות + נסיעות. הטיפים מקזזים אותו; המעסיק משלים רק את החסר */
 function calc(y,m){
   const list=monthShifts(y,m);
-  let hours=0,tips=0;const days=new Set();
-  list.forEach(s=>{hours+=calcH(s.start,s.end);tips+=s.cash||0;days.add(s.date)});
-  const required=hours*(S.settings.minWage||0);
+  let hours=0,tips=0,required=0,premH=0;const days=new Set();
+  list.forEach(s=>{const h=calcH(s.start,s.end);hours+=h;tips+=s.cash||0;days.add(s.date);required+=h*(S.settings.minWage||0)*mult(s);if(mult(s)>1)premH+=h});
   const travel=days.size*(S.settings.travel||0);
   const target=required+travel;
   const offset=Math.min(tips,target);
   const pay=Math.max(0,target-tips);
   const net=hours>0?(tips+pay)/hours:0;
-  return {list,hours,tips,days:days.size,required,travel,target,offset,pay,net};
+  return {list,hours,tips,premH,days:days.size,required,travel,target,offset,pay,net};
 }
 
 function dayStat(date){
-  let h=0,t=0;S.shifts.forEach(s=>{if(s.date===date){h+=calcH(s.start,s.end);t+=s.cash||0}});
-  const target=h*(S.settings.minWage||0)+(S.settings.travel||0);
+  let req=0,t=0;S.shifts.forEach(s=>{if(s.date===date){req+=calcH(s.start,s.end)*(S.settings.minWage||0)*mult(s);t+=s.cash||0}});
+  const target=req+(S.settings.travel||0);
   return {t,target,gap:Math.max(0,target-t),ok:t>=target};
 }
 function dayStatusHTML(date,label){
@@ -204,7 +213,7 @@ function render(){
     const k=ds(vy,vm,d),h=byDay[k];
     cells+=`<button class="day${h?' has':''}${k===ts?' today':''}" data-a="day" data-d="${k}" aria-label="${d}">${d}${h?`<small>${hrs(h)}</small>`:''}</button>`;
   }
-  const rows=c.list.map(s=>`<button class="row" data-a="edit" data-id="${s.id}"><span class="d">${dlabel(s.date,{weekday:'short',day:'numeric'})}</span><span class="m"><b>${rng(s)}</b>${hrs(calcH(s.start,s.end))} שעות</span><span class="tp">${money(s.cash||0)}</span><span class="ed">עריכה</span>${CHEV}</button>`).join('');
+  const rows=c.list.map(s=>`<button class="row" data-a="edit" data-id="${s.id}"><span class="d">${dlabel(s.date,{weekday:'short',day:'numeric'})}</span><span class="m"><b>${rng(s)}</b>${hrs(calcH(s.start,s.end))} שעות${mult(s)>1?'<span class="pm">150%</span>':''}</span><span class="tp">${money(s.cash||0)}</span><span class="ed">עריכה</span>${CHEV}</button>`).join('');
 
   $('#app').innerHTML=`
   <section class="hero"><div class="hl">ממוצע רווח לשעה (נטו בפועל)</div><div class="big">${c.hours?money(c.net):'—'}</div><div class="sub">מזומן ביד + צפי תלוש, חלקי ${hrs(c.hours)} שעות</div></section>
@@ -214,6 +223,7 @@ function render(){
   </div>
   <section class="card pay"><span class="t">צפי לתלוש מהמעסיק</span><b class="v">${money(c.pay)}</b>
     <div class="bd"><span>שכר מינימום לשעות</span><span>${money(c.required)}</span></div>
+    ${c.premH>0?`<div class="bd"><span>מתוכן בתעריף 150%</span><span>${hrs(c.premH)} שעות</span></div>`:''}
     <div class="bd"><span>החזרי נסיעות</span><span>${money(c.travel)}</span></div>
     <div class="bd tot"><span>סה"כ מובטח בתלוש</span><span>${money(c.target)}</span></div>
     <div class="bd cov"><span>כבר מכוסה מהטיפים</span><span>✓ ${money(c.offset)}</span></div>
@@ -243,8 +253,10 @@ function openForm(id,date){
     <div class="field">התחלה${timeSel('f-start',v.start)}</div>
     <div class="field">סיום${timeSel('f-end',v.end)}</div>
     <label class="field">טיפים (₪)<input type="number" id="f-tips" inputmode="decimal" min="0" step="any" placeholder="0" value="${v.cash||''}"></label>
+    <label class="field">יום חג (150%)<input type="checkbox" class="sw" id="f-holiday"${v.holiday?' checked':''}></label>
   </div>
   <div class="prev" id="prev"></div>
+  <p class="note rate" id="rate"></p>
   <p class="note">לחיצה על השעה פותחת את בורר הזמן של הטלפון. משמרת שחוצה חצות מחושבת נכון ונספרת ליום ההתחלה.</p>
   <button class="btn primary" data-a="save">שמירה</button>
   <div id="delbox">${sh?delBtn:''}</div>
@@ -254,6 +266,8 @@ function openForm(id,date){
 function preview(){
   const p=$('#prev');if(!p)return;
   const h=calcH(getT('f-start'),getT('f-end')),t=num($('#f-tips').value);
+  const hol=$('#f-holiday').checked,pr=isPrem($('#f-date').value,hol),r=$('#rate');
+  if(r)r.textContent=pr?`${hol?'יום חג':'שישי או שבת'}: תעריף 150%, מינימום ${money(1.5*(S.settings.minWage||0))} לשעה.`:'';
   p.innerHTML=`<div><span>שעות</span><b>${h>0?hrs(h):'—'}</b></div><div><span>סה"כ טיפים</span><b>${money(t)}</b></div><div><span>טיפים לשעה</span><b>${h>0?money(t/h):'—'}</b></div>`;
 }
 function saveForm(){
@@ -261,7 +275,7 @@ function saveForm(){
   if(!DATE_RE.test(date)){toast('יש לבחור תאריך');return}
   if(pt(start)===null||pt(end)===null){toast('שעה לא תקינה, למשל 18:00');return}
   if(calcH(start,end)<=0){toast('שעת הסיום זהה לשעת ההתחלה');return}
-  const rec={id:editId||uid(),date,start,end,cash:r2(num($('#f-tips').value))};
+  const rec={id:editId||uid(),date,start,end,cash:r2(num($('#f-tips').value)),holiday:$('#f-holiday').checked};
   const i=editId?S.shifts.findIndex(x=>x.id===editId):-1;
   if(i>=0)S.shifts[i]=rec;else S.shifts.push(rec);
   S.last={start,end};
@@ -272,7 +286,7 @@ function openDay(date){
   const list=S.shifts.filter(s=>s.date===date).sort((a,b)=>a.start.localeCompare(b.start));
   if(!list.length){openForm(null,date);return}
   openSheet(`<h2>${dlabel(date,{weekday:'long',day:'numeric',month:'long'})}</h2>${dayStatusHTML(date,'')}<div class="list">`+
-    list.map(s=>`<button class="row" data-a="edit" data-id="${s.id}"><span class="m"><b>${rng(s)}</b>${hrs(calcH(s.start,s.end))} שעות</span><span class="tp">${money(s.cash||0)}</span><span class="ed">עריכה</span>${CHEV}</button>`).join('')+
+    list.map(s=>`<button class="row" data-a="edit" data-id="${s.id}"><span class="m"><b>${rng(s)}</b>${hrs(calcH(s.start,s.end))} שעות${mult(s)>1?'<span class="pm">150%</span>':''}</span><span class="tp">${money(s.cash||0)}</span><span class="ed">עריכה</span>${CHEV}</button>`).join('')+
     `</div><button class="btn primary" data-a="adddate" data-d="${date}">הוספת משמרת ליום הזה</button><button class="btn ghost" data-a="close">סגירה</button>`);
 }
 function openSettings(){
@@ -291,11 +305,12 @@ function openSettings(){
 function summaryText(){
   const c=calc(vy,vm),name=new Date(vy,vm,1).toLocaleDateString('he-IL',{month:'long',year:'numeric'});
   const L=[`*סיכום משמרות – ${name}*`,''];
-  c.list.forEach(s=>L.push(`• ${dlabel(s.date,{weekday:'short',day:'numeric',month:'numeric'})}: ${rng(s)} (${hrs(calcH(s.start,s.end))} שעות), טיפים ${money(s.cash||0)}`));
+  c.list.forEach(s=>L.push(`• ${dlabel(s.date,{weekday:'short',day:'numeric',month:'numeric'})}: ${rng(s)} (${hrs(calcH(s.start,s.end))} שעות)${mult(s)>1?', תעריף 150%':''}, טיפים ${money(s.cash||0)}`));
   L.push('','*סיכום*',
     `סה"כ שעות: ${hrs(c.hours)} (${c.days} ימי עבודה)`,
     `סה"כ טיפים (מזומן ביד): ${money(c.tips)}`,
     `שכר מינימום לשעות: ${money(c.required)}`,
+    ...(c.premH>0?[`מתוכן בתעריף 150%: ${hrs(c.premH)} שעות`]:[]),
     `החזרי נסיעות: ${money(c.travel)}`,
     `קיזוז בגלל הטיפים: ${money(c.offset)}`,
     `צפי לתלוש: ${money(c.pay)}`,
