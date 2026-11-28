@@ -95,6 +95,7 @@ h3{font-size:20px;font-weight:700;margin:20px 4px 4px}
 .field input.sw::after{content:'';position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.25);transition:transform .2s}
 .field input.sw:checked{background:var(--green)}
 .field input.sw:checked::after{transform:translateX(20px)}
+.field select{-webkit-appearance:none;appearance:none;border:0;background:transparent;font:inherit;font-size:17px;color:var(--blue);min-height:44px;max-width:55%;text-align:left;text-align-last:left;outline:none}
 .pm{display:inline-block;background:rgba(255,149,0,.16);color:#9A5200;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;margin-inline-start:6px}
 .note.rate{color:#9A5200;font-weight:600}
 .note.rate:empty{display:none}
@@ -142,9 +143,64 @@ const calcH=(s,e)=>{const a=pt(s),b=pt(e);if(a===null||b===null)return 0;let d=b
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const DATE_RE=/^\d{4}-\d{2}-\d{2}$/;
 const dlabel=(s,o)=>pd(s).toLocaleDateString('he-IL',o);
-/* שישי, שבת ויום חג: מינימום 150% (לפי תאריך תחילת המשמרת) */
-const isPrem=(date,hol)=>!!hol||(DATE_RE.test(date||'')&&[5,6].includes(pd(date).getDay()));
-const mult=s=>isPrem(s.date,s.holiday)?1.5:1;
+/* ---------- שבת: 150% מכניסת שבת ועד יציאתה (חישוב שקיעה לפי עיר), יום חג: כל המשמרת ---------- */
+const n0=v=>{const n=parseFloat(v);return isFinite(n)&&n>=0?n:0};
+const CITIES=[
+  {id:'tlv',name:'תל אביב',lat:32.0853,lon:34.7818,entry:18},
+  {id:'jlm',name:'ירושלים',lat:31.7683,lon:35.2137,entry:40},
+  {id:'hfa',name:'חיפה',lat:32.794,lon:34.9896,entry:30},
+  {id:'bsh',name:'באר שבע',lat:31.253,lon:34.7915,entry:18},
+  {id:'rlz',name:'ראשון לציון',lat:31.973,lon:34.7925,entry:18},
+  {id:'ptk',name:'פתח תקווה',lat:32.0841,lon:34.8878,entry:18},
+  {id:'ntn',name:'נתניה',lat:32.3215,lon:34.8532,entry:18},
+  {id:'ash',name:'אשדוד',lat:31.8044,lon:34.6553,entry:18},
+  {id:'tib',name:'טבריה',lat:32.7959,lon:35.5312,entry:18},
+  {id:'elt',name:'אילת',lat:29.5577,lon:34.9519,entry:18}
+];
+function sunsetMs(y,m0,d,lat,lon){
+  const R=Math.PI/180,jd0=Date.UTC(y,m0,d)/864e5+2440587.5;
+  let tm=720-4*lon+360;
+  for(let i=0;i<3;i++){
+    const T=(jd0+tm/1440-2451545)/36525;
+    const L0=(280.46646+T*(36000.76983+T*0.0003032))%360;
+    const M=357.52911+T*(35999.05029-0.0001537*T);
+    const e=0.016708634-T*(0.000042037+0.0000001267*T);
+    const C=Math.sin(M*R)*(1.914602-T*(0.004817+0.000014*T))+Math.sin(2*M*R)*(0.019993-0.000101*T)+Math.sin(3*M*R)*0.000289;
+    const om=125.04-1934.136*T;
+    const lam=L0+C-0.00569-0.00478*Math.sin(om*R);
+    const eps=23+(26+(21.448-T*(46.815+T*(0.00059-T*0.001813)))/60)/60+0.00256*Math.cos(om*R);
+    const dec=Math.asin(Math.sin(eps*R)*Math.sin(lam*R));
+    const yy=Math.pow(Math.tan(eps*R/2),2);
+    const eq=4/R*(yy*Math.sin(2*L0*R)-2*e*Math.sin(M*R)+4*e*yy*Math.sin(M*R)*Math.cos(2*L0*R)-0.5*yy*yy*Math.sin(4*L0*R)-1.25*e*e*Math.sin(2*M*R));
+    const ha=Math.acos(Math.cos(90.833*R)/(Math.cos(lat*R)*Math.cos(dec))-Math.tan(lat*R)*Math.tan(dec))/R;
+    tm=720-4*(lon-ha)-eq;
+  }
+  return Date.UTC(y,m0,d)+tm*60000;
+}
+const city=()=>CITIES.find(c=>c.id===S.settings.city)||CITIES[0];
+const sunMs=(y,m0,d)=>{const c=city();return sunsetMs(y,m0,d,c.lat,c.lon)};
+/* חלון השבת של יום שישי (fd): [כניסה, יציאה] במילישניות */
+const shabWin=(y,m0,fd)=>[sunMs(y,m0,fd)-S.settings.entry*60000,sunMs(y,m0,fd+1)+S.settings.exit*60000];
+const shabWinFor=date=>{const [y,m,d]=date.split('-').map(Number),back=(new Date(y,m-1,d).getDay()+2)%7;return shabWin(y,m-1,d-back)};
+const clock=ms=>new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});
+/* שעות המשמרת שנופלות בתוך שבת (או כולן, אם סומן יום חג) */
+function premHours(s){
+  const h=calcH(s.start,s.end);if(h<=0)return 0;
+  if(s.holiday)return h;
+  if(!DATE_RE.test(s.date||''))return 0;
+  const [y,m,d]=s.date.split('-').map(Number),a=pt(s.start);
+  const st=new Date(y,m-1,d,Math.floor(a/60),a%60).getTime(),en=st+h*36e5;
+  const back=(new Date(y,m-1,d).getDay()+2)%7;
+  let t=0;
+  for(const k of [0,7]){const w=shabWin(y,m-1,d-back+k);t+=Math.max(0,Math.min(en,w[1])-Math.max(st,w[0]))}
+  return t/36e5;
+}
+const pmTag=s=>{const h=calcH(s.start,s.end),p=premHours(s);return p<=.01?'':`<span class="pm">${p<h-.01?hrs(p)+' ב־':''}150%</span>`};
+function shabNote(){
+  const t=new Date(),dow=t.getDay(),back=(dow+2)%7,now=dow===5||dow===6;
+  const w=shabWin(t.getFullYear(),t.getMonth(),t.getDate()-back+(now?0:7));
+  return `השבת ${now?'הנוכחית':'הקרובה'} לפי ההגדרות: כניסה ${clock(w[0])}, יציאה ${clock(w[1])}.`;
+}
 const CHEV='<svg class="chev" width="8" height="14" viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 1 1 7l6 6"/></svg>';
 
 /* כל הטיפים נרשמים כמזומן; נתונים ישנים עם אשראי מאוחדים לשדה אחד */
@@ -153,7 +209,8 @@ function normShift(s){
   return {id:String(s.id||uid()),date:s.date,start:s.start,end:s.end,cash:r2(num(s.cash)+num(s.credit)),holiday:!!s.holiday};
 }
 
-let S={settings:{minWage:35,travel:0},shifts:[],last:{start:'18:00',end:'23:00'}};
+const DEF={minWage:35,travel:0,city:'tlv',entry:18,exit:40};
+let S={settings:Object.assign({},DEF),shifts:[],last:{start:'18:00',end:'23:00'}};
 try{
   const j=JSON.parse(localStorage.getItem(KEY)||'null');
   if(j&&typeof j==='object'){
@@ -178,7 +235,7 @@ function monthShifts(y,m){
 function calc(y,m){
   const list=monthShifts(y,m);
   let hours=0,tips=0,required=0,premH=0;const days=new Set();
-  list.forEach(s=>{const h=calcH(s.start,s.end);hours+=h;tips+=s.cash||0;days.add(s.date);required+=h*(S.settings.minWage||0)*mult(s);if(mult(s)>1)premH+=h});
+  list.forEach(s=>{const h=calcH(s.start,s.end),ph=premHours(s);hours+=h;tips+=s.cash||0;days.add(s.date);required+=(h+.5*ph)*(S.settings.minWage||0);premH+=ph});
   const travel=days.size*(S.settings.travel||0);
   const target=required+travel;
   const offset=Math.min(tips,target);
@@ -188,7 +245,7 @@ function calc(y,m){
 }
 
 function dayStat(date){
-  let req=0,t=0;S.shifts.forEach(s=>{if(s.date===date){req+=calcH(s.start,s.end)*(S.settings.minWage||0)*mult(s);t+=s.cash||0}});
+  let req=0,t=0;S.shifts.forEach(s=>{if(s.date===date){req+=(calcH(s.start,s.end)+.5*premHours(s))*(S.settings.minWage||0);t+=s.cash||0}});
   const target=req+(S.settings.travel||0);
   return {t,target,gap:Math.max(0,target-t),ok:t>=target};
 }
@@ -213,7 +270,7 @@ function render(){
     const k=ds(vy,vm,d),h=byDay[k];
     cells+=`<button class="day${h?' has':''}${k===ts?' today':''}" data-a="day" data-d="${k}" aria-label="${d}">${d}${h?`<small>${hrs(h)}</small>`:''}</button>`;
   }
-  const rows=c.list.map(s=>`<button class="row" data-a="edit" data-id="${s.id}"><span class="d">${dlabel(s.date,{weekday:'short',day:'numeric'})}</span><span class="m"><b>${rng(s)}</b>${hrs(calcH(s.start,s.end))} שעות${mult(s)>1?'<span class="pm">150%</span>':''}</span><span class="tp">${money(s.cash||0)}</span><span class="ed">עריכה</span>${CHEV}</button>`).join('');
+  const rows=c.list.map(s=>`<button class="row" data-a="edit" data-id="${s.id}"><span class="d">${dlabel(s.date,{weekday:'short',day:'numeric'})}</span><span class="m"><b>${rng(s)}</b>${hrs(calcH(s.start,s.end))} שעות${pmTag(s)}</span><span class="tp">${money(s.cash||0)}</span><span class="ed">עריכה</span>${CHEV}</button>`).join('');
 
   $('#app').innerHTML=`
   <section class="hero"><div class="hl">ממוצע רווח לשעה (נטו בפועל)</div><div class="big">${c.hours?money(c.net):'—'}</div><div class="sub">מזומן ביד + צפי תלוש, חלקי ${hrs(c.hours)} שעות</div></section>
@@ -266,8 +323,14 @@ function openForm(id,date){
 function preview(){
   const p=$('#prev');if(!p)return;
   const h=calcH(getT('f-start'),getT('f-end')),t=num($('#f-tips').value);
-  const hol=$('#f-holiday').checked,pr=isPrem($('#f-date').value,hol),r=$('#rate');
-  if(r)r.textContent=pr?`${hol?'יום חג':'שישי או שבת'}: תעריף 150%, מינימום ${money(1.5*(S.settings.minWage||0))} לשעה.`:'';
+  const date=$('#f-date').value,hol=$('#f-holiday').checked,r=$('#rate');
+  if(r){
+    const ok=DATE_RE.test(date),p=ok?premHours({date,start:getT('f-start'),end:getT('f-end'),holiday:hol}):0,L=[];
+    if(ok&&[5,6].includes(pd(date).getDay())){const w=shabWinFor(date);L.push(`כניסת שבת ${clock(w[0])}, יציאה ${clock(w[1])}`)}
+    if(hol&&h>0)L.push('יום חג: כל המשמרת ב־150%');
+    else if(p>.01)L.push(`${hrs(p)} שעות בתוך שבת, בתעריף 150%`);
+    r.innerHTML=L.join('<br>');
+  }
   p.innerHTML=`<div><span>שעות</span><b>${h>0?hrs(h):'—'}</b></div><div><span>סה"כ טיפים</span><b>${money(t)}</b></div><div><span>טיפים לשעה</span><b>${h>0?money(t/h):'—'}</b></div>`;
 }
 function saveForm(){
@@ -286,7 +349,7 @@ function openDay(date){
   const list=S.shifts.filter(s=>s.date===date).sort((a,b)=>a.start.localeCompare(b.start));
   if(!list.length){openForm(null,date);return}
   openSheet(`<h2>${dlabel(date,{weekday:'long',day:'numeric',month:'long'})}</h2>${dayStatusHTML(date,'')}<div class="list">`+
-    list.map(s=>`<button class="row" data-a="edit" data-id="${s.id}"><span class="m"><b>${rng(s)}</b>${hrs(calcH(s.start,s.end))} שעות${mult(s)>1?'<span class="pm">150%</span>':''}</span><span class="tp">${money(s.cash||0)}</span><span class="ed">עריכה</span>${CHEV}</button>`).join('')+
+    list.map(s=>`<button class="row" data-a="edit" data-id="${s.id}"><span class="m"><b>${rng(s)}</b>${hrs(calcH(s.start,s.end))} שעות${pmTag(s)}</span><span class="tp">${money(s.cash||0)}</span><span class="ed">עריכה</span>${CHEV}</button>`).join('')+
     `</div><button class="btn primary" data-a="adddate" data-d="${date}">הוספת משמרת ליום הזה</button><button class="btn ghost" data-a="close">סגירה</button>`);
 }
 function openSettings(){
@@ -294,7 +357,11 @@ function openSettings(){
   <div class="group">
     <label class="field">שכר מינימום לשעה (₪)<input type="number" id="s-min" inputmode="decimal" min="0" step="any" value="${S.settings.minWage}"></label>
     <label class="field">נסיעות ליום עבודה (₪)<input type="number" id="s-travel" inputmode="decimal" min="0" step="any" value="${S.settings.travel||''}" placeholder="0"></label>
+    <label class="field">עיר (לזמני שבת)<select id="s-city">${CITIES.map(c=>`<option value="${c.id}"${c.id===S.settings.city?' selected':''}>${c.name}</option>`).join('')}</select></label>
+    <label class="field">כניסת שבת (דק׳ לפני שקיעה)<input type="number" id="s-entry" inputmode="numeric" min="0" step="1" value="${S.settings.entry}"></label>
+    <label class="field">יציאת שבת (דק׳ אחרי שקיעה)<input type="number" id="s-exit" inputmode="numeric" min="0" step="1" value="${S.settings.exit}"></label>
   </div>
+  <p class="note" id="shabnote">${shabNote()}</p>
   <p class="note">ההגדרות נשמרות אוטומטית והחישוב מתעדכן מיד.</p>
   <h3>גיבוי</h3>
   <div class="list"><button class="row act" data-a="export">ייצוא גיבוי (JSON)</button><button class="row act" data-a="import">ייבוא מגיבוי</button></div>
@@ -305,7 +372,7 @@ function openSettings(){
 function summaryText(){
   const c=calc(vy,vm),name=new Date(vy,vm,1).toLocaleDateString('he-IL',{month:'long',year:'numeric'});
   const L=[`*סיכום משמרות – ${name}*`,''];
-  c.list.forEach(s=>L.push(`• ${dlabel(s.date,{weekday:'short',day:'numeric',month:'numeric'})}: ${rng(s)} (${hrs(calcH(s.start,s.end))} שעות)${mult(s)>1?', תעריף 150%':''}, טיפים ${money(s.cash||0)}`));
+  c.list.forEach(s=>L.push(`• ${dlabel(s.date,{weekday:'short',day:'numeric',month:'numeric'})}: ${rng(s)} (${hrs(calcH(s.start,s.end))} שעות)${premHours(s)>.01?`, ${hrs(premHours(s))} שעות ב־150%`:''}, טיפים ${money(s.cash||0)}`));
   L.push('','*סיכום*',
     `סה"כ שעות: ${hrs(c.hours)} (${c.days} ימי עבודה)`,
     `סה"כ טיפים (מזומן ביד): ${money(c.tips)}`,
@@ -365,7 +432,7 @@ document.addEventListener('click',e=>{
     case 'export':exportData();break;
     case 'import':pickFile();break;
     case 'importyes':
-      if(pending){S.shifts=pending.shifts;if(pending.settings)S.settings={minWage:num(pending.settings.minWage),travel:num(pending.settings.travel)};pending=null;persist();closeSheet();render();toast('הגיבוי נטען')}
+      if(pending){S.shifts=pending.shifts;if(pending.settings)S.settings=Object.assign({},DEF,pending.settings,{minWage:num(pending.settings.minWage),travel:num(pending.settings.travel)});pending=null;persist();closeSheet();render();toast('הגיבוי נטען')}
       break;
   }
 });
@@ -374,6 +441,8 @@ document.addEventListener('input',e=>{
   if(id.startsWith('f-'))preview();
   else if(id==='s-min'){S.settings.minWage=num(el.value);persist();render()}
   else if(id==='s-travel'){S.settings.travel=num(el.value);persist();render()}
+  else if(id==='s-city'){S.settings.city=el.value;S.settings.entry=city().entry;$('#s-entry').value=S.settings.entry;persist();render();$('#shabnote').textContent=shabNote()}
+  else if(id==='s-entry'||id==='s-exit'){S.settings[id==='s-entry'?'entry':'exit']=n0(el.value);persist();render();$('#shabnote').textContent=shabNote()}
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet()});
 
